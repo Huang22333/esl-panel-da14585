@@ -1,0 +1,92 @@
+# DA14585 电子价签固件 —— 烧录打包脚本
+#
+# 用途：把 GCC 编译出的固件打包成 SPI flash 能吃的完整镜像，
+#       这样可以用 SmartSnippets Toolbox 走 UART 烧录（不需要调试器）。
+#
+# 原理（SDK 源码实证）：
+#   - DA14585 从外部 SPI flash 启动，flash 0x00000 处是 AN-B-001 引导头(0x70 0x50)
+#   - secondary bootloader 从 product header 读取两个镜像槽的偏移
+#     (bootloader.c:406-410  ProductHeader->offset1/offset2)
+#   - bootloader 把镜像读进 SysRAM(0x07FC0000)，CRC32 校验后跳转
+#
+#   flash 布局:
+#     0x00000  AN-B-001 头 + bootloader
+#     0x02000  bank1 应用镜像  (offset1)
+#     0x14000  bank2 应用镜像  (offset2, OTA 备份槽)
+#     0x38000  product header
+#
+# 用法:
+#   make flash          # 打包 -> build/full.img
+#   make flash MKIMG=xxx
+
+SDK   ?= ../sdk6024/DA145xx_SDK/6.0.24.1464
+COMMUNITY_BIN ?= $(abspath ref/community_419.bin)
+MKIMG ?= $(SDK)/utilities/mkimage/gcc/mkimage.exe
+
+BUILD ?= build
+
+# 槽位偏移（必须与原厂 flash 的 product header 一致，否则 bootloader 找不到镜像）
+# bootloader 二进制（必须传给 mkimage multi spi 的第一个位置参数，
+# 否则 0x0~0x18A8 会是 FF，BootROM 找不到引导头，芯片直接卡 bootloader）
+BLOADER ?= $(BUILD)/bloader.bin
+
+OFF1   ?= 0x2000
+OFF2   ?= 0x14000
+OFF3   ?= 0x38000
+
+.PHONY: flash flash-info mkimage
+
+# 编译 mkimage（宿主机工具，用系统 gcc 即可）
+mkimage:
+	@if [ ! -x "$(MKIMG)" ]; then \
+	    echo "编译 mkimage ..."; \
+	    $(MAKE) -C $(SDK)/utilities/mkimage/gcc STATIC_BUILD=n || exit 1; \
+	fi
+
+# 生成 flash 镜像
+flash: mkimage $(BLOADER)
+	@mkdir -p $(BUILD)
+	@echo "=== 1/2 生成 bank1 / bank2 镜像 ==="
+	$(MKIMG) single $(BUILD)/esl.bin \
+	    $(SDK)/sdk/platform/include/sdk_version.h \
+	    $(BUILD)/esl.img
+	$(MKIMG) single $(BUILD)/esl.bin \
+	    $(SDK)/sdk/platform/include/sdk_version.h \
+	    $(BUILD)/esl2.img
+	@echo "=== 2/2 打包 multi spi 镜像 ==="
+	$(MKIMG) multi spi \
+	    $(BLOADER) \
+	    $(BUILD)/esl.img  $(OFF1) \
+	    $(BUILD)/esl2.img $(OFF2) \
+	    $(OFF3) \
+	    $(BUILD)/full.img
+	@echo ""
+	@echo "产物: $(BUILD)/full.img"
+	@ls -la $(BUILD)/full.img
+
+# 提取 bootloader（优先用群固件里那份 6312 字节的，和原厂一致）
+# 群固件布局: AN-B-001 头(8B) + bootloader，长度在头的 [6:8]
+$(BLOADER):
+	@mkdir -p $(BUILD)
+	@python3 -c "\
+import sys; \
+src='$(COMMUNITY_BIN)'; \
+d=open(src,'rb').read(); \
+n=(d[6]<<8)|d[7]; \
+assert d[0]==0x70 and d[1]==0x50, 'not AN-B-001 header'; \
+open('$(BLOADER)','wb').write(d[8:8+n]); \
+print('  提取 bootloader: %d 字节 -> $(BLOADER)' % n)"
+
+# 校验产物结构
+flash-info:
+	@echo "=== full.img 结构检查 ==="
+	@python3 -c "import sys; \
+d=open('$(BUILD)/full.img','rb').read(); \
+print('大小: %d 字节' % len(d)); \
+print('0x%05X (bank1):'%$(OFF1), ' '.join('%02X'%b for b in d[$(OFF1):$(OFF1)+8])); \
+print('0x%05X (bank2):'%$(OFF2), ' '.join('%02X'%b for b in d[$(OFF2):$(OFF2)+8])); \
+ph=d[$(OFF3):$(OFF3)+16]; \
+print('0x%05X (hdr)  :'%$(OFF3), ' '.join('%02X'%b for b in ph)); \
+print('  签名 70 52 :', 'OK' if ph[0]==0x70 and ph[1]==0x52 else 'FAIL'); \
+import struct; \
+print('  offset1=0x%X offset2=0x%X' % (struct.unpack('<I',ph[4:8])[0], struct.unpack('<I',ph[8:12])[0]))"

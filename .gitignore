@@ -1,0 +1,13 @@
+/sdk6024/
+/toolchain/
+/fwB/build*/
+__pycache__/
+*.pyc
+*.log
+/before-flash*.bin
+/rebuilt-*.img
+# 本机私有材料：Flash 备份、运行日志、抓包与截图
+*.bin.bak
+*.img.bak
+/backup*/
+/captures*/
