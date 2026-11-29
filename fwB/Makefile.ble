@@ -1,0 +1,41 @@
+# 共用：DA14585 片上 BLE host + APP task 所需的 SDK 源文件与补丁库。
+#
+# Central（Makefile.central）与 Peripheral（Makefile 的 MODE=peripheral）
+# 都需要这一整套：协议栈虽在 ROM，但 APP task、NVDS、RWIP、sleep 管理等
+# 仍要在 RAM 里跑。历史上这份清单只存在于 Makefile.central，导致
+# `make` 的默认目标根本编不出 Peripheral 固件（详见 fwB/README.md）。
+#
+# 由 Makefile 在 MODE=central / MODE=peripheral 时 include。
+
+SDK_SRC += $(addprefix $(SDK)/sdk/, \
+    platform/arch/main/arch_main.c \
+    platform/arch/main/arch_sleep.c \
+    platform/arch/main/arch_rom.c \
+    platform/arch/main/jump_table.c \
+    platform/core_modules/nvds/src/nvds.c \
+    platform/core_modules/rf/src/rf_585.c \
+    platform/core_modules/rwip/src/rwip.c \
+    platform/driver/adc/adc_58x.c \
+    platform/driver/trng/trng.c \
+    platform/utilities/otp_hdr/otp_hdr.c \
+    platform/system_library/src/DA14585_586/system_library_585_586.c \
+    ble_stack/rwble/rwble.c \
+    ble_stack/profiles/prf.c \
+    app_modules/src/app_common/app.c \
+    app_modules/src/app_common/app_task.c \
+    app_modules/src/app_common/app_utils.c \
+    app_modules/src/app_common/app_msg_utils.c \
+    app_modules/src/app_default_hnd/app_default_handlers.c \
+    app_modules/src/app_entry/app_entry_point.c \
+    app_modules/src/app_easy/app_easy_timer.c \
+    app_modules/src/app_easy/app_easy_msg_utils.c)
+SDK_SRC += $(SDK)/third_party/rand/chacha20.c
+
+# SDK 自带的 DA14585 补丁库（ROM patch），链接必需。
+BLE_LIB = $(SDK)/sdk/platform/system_library/output/Keil_5/da14585_586.lib
+
+# chacha20.h 在 third_party 下，peripheral.c 的资产授权会用到。
+BLE_INC = -I $(SDK)/third_party/rand
+
+# 源文件名唯一，vpath 需覆盖新增的 SDK 目录。
+vpath %.c $(sort $(dir $(SDK_SRC)))

@@ -68,10 +68,14 @@ def main():
         return [s.replace('$(SDK)', sdk) for s in re.findall(
             rf'^{var}\s*\+?=\s*(\$\(SDK\)/\S+\.{ext})', text, re.M)]
 
+    # BLE SDK 源清单在 Makefile.ble（Central 与 Peripheral 共用），
+    # 回退到 Makefile.central 以兼容重构前的旧布局。
+    ble = Path('Makefile.ble')
+    manifest = ble.read_text(encoding='utf8') if ble.exists() else central
     sources = paths(make, 'SDK_SRC', 'c')
-    extra = re.search(r'\$\(addprefix \$\(SDK\)/sdk/,\s*\\(.*?)\)', central, re.S)[1]
+    extra = re.search(r'\$\(addprefix \$\(SDK\)/sdk/,\s*\\(.*?)\)', manifest, re.S)[1]
     sources += [sdk + '/sdk/' + s for s in extra.replace('\\', '').split()]
-    sources += paths(central, 'SDK_SRC', 'c')
+    sources += paths(manifest, 'SDK_SRC', 'c')
     sources += ['src/' + s + '.c' for s in ('board', 'st7789', 'exceptions', 'crt0', 'arch_asm_gcc', 'console')]
     sources += ['peripheral/peripheral.c' if args.peripheral else 'central/central.c', 'central/tile_rx.c']
     sources += paths(make, 'ASM_SRC', 'S')

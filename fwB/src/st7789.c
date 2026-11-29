@@ -47,9 +47,10 @@ static bool spi_ready = false;
 static inline void cs_low(void)  { GPIO_SetInactive(TFT_CS_PORT, TFT_CS_PIN); }
 static inline void cs_high(void)
 {
-#ifdef ESL_BLE_TILE
+    /* DMA 结束只表示数据搬完，最后一个字节可能还在移位寄存器里。
+     * 拉高 CS 前必须等 SPI 真正空闲，否则会截断最后一字节。
+     * Central 与 Peripheral 两个构建都走 DMA，因此无条件等待。 */
     while (GetWord16(SPI_CTRL_REG1) & SPI_BUSY) {}
-#endif
     GPIO_SetActive(TFT_CS_PORT, TFT_CS_PIN);
 }
 static inline void dc_cmd(void)  { GPIO_SetInactive(TFT_DC_PORT, TFT_DC_PIN); }

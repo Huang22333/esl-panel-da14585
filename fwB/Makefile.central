@@ -1,34 +1,20 @@
-# SDK sources needed for the on-chip DA14585 BLE host and APP task.
-SDK_SRC += $(addprefix $(SDK)/sdk/, \
-    platform/arch/main/arch_main.c \
-    platform/arch/main/arch_sleep.c \
-    platform/arch/main/arch_rom.c \
-    platform/arch/main/jump_table.c \
-    platform/core_modules/nvds/src/nvds.c \
-    platform/core_modules/rf/src/rf_585.c \
-    platform/core_modules/rwip/src/rwip.c \
-    platform/driver/adc/adc_58x.c \
-    platform/driver/trng/trng.c \
-    platform/utilities/otp_hdr/otp_hdr.c \
-    platform/system_library/src/DA14585_586/system_library_585_586.c \
-    ble_stack/rwble/rwble.c \
-    ble_stack/profiles/prf.c \
-    app_modules/src/app_common/app.c \
-    app_modules/src/app_common/app_task.c \
-    app_modules/src/app_common/app_utils.c \
-    app_modules/src/app_common/app_msg_utils.c \
-    app_modules/src/app_default_hnd/app_default_handlers.c \
-    app_modules/src/app_entry/app_entry_point.c \
-    app_modules/src/app_easy/app_easy_timer.c \
-    app_modules/src/app_easy/app_easy_msg_utils.c)
-SDK_SRC += $(SDK)/third_party/rand/chacha20.c
+# Central（历史版）：价签作 BLE Central 主动扫描上位机的 GATT Server。
+#
+# 共用 SDK 源清单已抽到 Makefile.ble，这里只保留 Central 专属部分。
+# 注意：include 顺序很关键——APP_SRC 的 filter-out 必须在 Makefile.ble
+# 追加 SDK 源之前完成，否则 vpath 会漏掉目录。
+
+SDK_SRC_SAVED := $(SDK_SRC)
 APP_SRC := $(filter-out src/main.c src/st7789.c src/uart_proto.c,$(APP_SRC)) central/central.c
-vpath %.c $(sort $(dir $(SDK_SRC) $(APP_SRC)))
+
+include Makefile.ble
+
 CENTRAL_INC = -I central
 CENTRAL_DEFS = -DESL_BLE_CENTRAL=1
 ifeq ($(abspath $(BUILD)),$(CURDIR)/build-central-tile)
 APP_SRC += src/st7789.c central/tile_rx.c
 CENTRAL_DEFS += -DESL_BLE_TILE=1
 endif
-CENTRAL_DEPS = Makefile.central
-CENTRAL_LIB = $(SDK)/sdk/platform/system_library/output/Keil_5/da14585_586.lib
+CENTRAL_DEPS = Makefile.central Makefile.ble
+CENTRAL_LIB = $(BLE_LIB)
+vpath %.c $(sort $(dir $(SDK_SRC) $(APP_SRC)))
