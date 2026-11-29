@@ -4,8 +4,12 @@
 
 - [烧录、备份与验收](release/esl-panel-dual-boot-20261129/README.md)
 - [BLE 接口及组包示例](docs/ble-ap/接口参考.md) · [仪表盘 Demo](docs/ble-ap/mixed-dashboard.md)
-- [从源码构建、重打包](fwB/README.md) · [版权与分发说明](THIRD_PARTY_NOTICES.md)
+- [从源码构建、重打包](fwB/README.md) · [第三方版权与分发说明](THIRD_PARTY_NOTICES.md)
 - [全包文件 SHA-256](SHA256SUMS.txt)
+
+## 看门狗热修复
+
+修复开机图停留 3000 ms 时，广告前空闲等待触发看门狗、反复重启的问题。停留期间每 250 ms 唤醒 SDK 主循环；不关闭看门狗，不更改配置格式或 BLE 协议。实板已验证持久化的 3000 ms；10000 ms 用 SRAM 测试版验证。已刷过双图版的板建议仅更新应用槽，保留自定义图片和配置。
 
 ## 只读连接测试
 

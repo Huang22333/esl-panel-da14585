@@ -367,6 +367,44 @@ static void panel_show_default(void)
         app_easy_gap_undirected_advertise_start();
 }
 
+/* Before advertising there may be no other IRQ to wake the SDK main loop.
+ * Keep the idle intervals below the watchdog deadline; do not feed it in an ISR. */
+#define BOOT_WAKE_TICKS MS_TO_TIMERUNITS(250U)
+static timer_hnd boot_hold_timer = EASY_TIMER_INVALID_TIMER;
+static timer_hnd boot_wake_timer = EASY_TIMER_INVALID_TIMER;
+
+static void panel_boot_hold_done(void)
+{
+    boot_hold_timer = EASY_TIMER_INVALID_TIMER;
+    if (boot_wake_timer != EASY_TIMER_INVALID_TIMER)
+    {
+        app_easy_timer_cancel(boot_wake_timer);
+        boot_wake_timer = EASY_TIMER_INVALID_TIMER;
+    }
+    panel_show_default();
+}
+
+static void panel_boot_wake(void)
+{
+    boot_wake_timer = app_easy_timer(BOOT_WAKE_TICKS, panel_boot_wake);
+    if (boot_wake_timer == EASY_TIMER_INVALID_TIMER)
+    {
+        app_easy_timer_cancel(boot_hold_timer);
+        panel_boot_hold_done();
+    }
+}
+
+static bool panel_start_boot_hold(void)
+{
+    boot_hold_timer = app_easy_timer(MS_TO_TIMERUNITS(boot_ms + 9U), panel_boot_hold_done);
+    if (boot_hold_timer == EASY_TIMER_INVALID_TIMER) return false;
+    boot_wake_timer = app_easy_timer(BOOT_WAKE_TICKS, panel_boot_wake);
+    if (boot_wake_timer != EASY_TIMER_INVALID_TIMER) return true;
+    app_easy_timer_cancel(boot_hold_timer);
+    boot_hold_timer = EASY_TIMER_INVALID_TIMER;
+    return false;
+}
+
 #ifdef ESL_DISPLAY_CODE
 static void panel_expire_code(void)
 {
@@ -488,17 +526,16 @@ void panel_message(ke_msg_id_t id, const void *param, ke_task_id_t dest, ke_task
                 asset_draw_slabbed(splash_payload, true);
                 con_str("[boot] 16-color splash displayed\r\n");
                 /* Let background verification overlap the configured hold. */
-                const timer_hnd hold = app_easy_timer(MS_TO_TIMERUNITS(boot_ms + 9U), panel_show_default);
+                const bool hold = panel_start_boot_hold();
                 rgb_payload = asset_rgb_select();
                 con_kv_hex("[panel] RGB565 offline asset", rgb_payload);
-                if (hold != EASY_TIMER_INVALID_TIMER) return;
+                if (hold) return;
             }
 #else
             if (boot_ms)
             {
                 boot_draw_page(&status_value[2], boot_label);
-                if (app_easy_timer(MS_TO_TIMERUNITS(boot_ms + 9U), panel_show_default) != EASY_TIMER_INVALID_TIMER)
-                    return;
+                if (panel_start_boot_hold()) return;
             }
 #endif
             panel_show_default();

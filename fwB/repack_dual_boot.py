@@ -12,7 +12,7 @@ from pack_peripheral_image import build_image
 from verify_image import verify
 
 ROOT = Path(__file__).resolve().parents[1] / 'release/esl-panel-dual-boot-20261129'
-RELEASE_SHA256 = '5de9f300befb9a750a508d79761240d91b032f86eb7150b38669f9c2dc3601a4'
+RELEASE_SHA256 = '889b5c2f772cf5236a0f03946757902c454160eb0e9c94f9c71becaa662df392'
 FIRMWARE_LEN = 0x38018
 
 

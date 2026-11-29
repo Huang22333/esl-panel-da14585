@@ -46,6 +46,17 @@ py -3 -B fwB/repack_dual_boot.py --app fwB/build-peripheral-rgb-win/esl.bin --ou
 - `Makefile.ble`：Central 与 Peripheral 共用的 SDK 源清单与补丁库路径。
 - `pack_peripheral_image.py` / `verify_image.py`：历史 CLI，依赖未随包提供的 `ref/community_419.bin` 与 `build-central-tile/full.img`，**当前无法运行**；请用 `repack_dual_boot.py`。
 
+## 开机页看门狗修复
+
+`peripheral/peripheral.c` 的 `panel_start_boot_hold()` 在开机图停留期间每 250 ms 挂一个
+`app_easy_timer` 唤醒 SDK 主循环。这样主循环得以按轮次执行 `wdg_reload()`，**不必在中断里
+喂狗，也不关闭看门狗**。修复前的实现只在停留结束时挂一个定时器，广告尚未启动、又没有其他
+IRQ 唤醒主循环，3000 ms 停留就会超过看门狗期限而反复复位。
+
+`boot_ms + 9` 的偏移保留原实现语义（`MS_TO_TIMERUNITS` 向上取整的补偿）。若定时器创建失败，
+`panel_start_boot_hold()` 返回 `false`，调用方立即 `panel_show_default()` 并继续启动流程，
+不会卡在开机页。
+
 ## 已知差异
 
 同一份源码在不同 GCC 版本下产物体积会不同（实测 12.2.1 编译出的 `esl.bin` 与随包发布版相差约 6 KiB，功能一致）。**不要用体积或校验和反推发布版是否由本仓库构建** —— 发布版镜像以 `release/` 内的文件为准，其 SHA-256 记录在仓库根 `SHA256SUMS.txt`。

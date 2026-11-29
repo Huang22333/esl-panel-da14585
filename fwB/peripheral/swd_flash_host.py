@@ -8,6 +8,7 @@ import re
 import struct
 import subprocess
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 BLOCK = 0x4000
@@ -15,10 +16,37 @@ LIMIT = 0x74000
 SIZE = 0x80000
 
 
+def update_banks(original, firmware):
+    """Overlay only headers and applications; reject a different boot layout."""
+    banks = (0x2000, 0x14000)
+    product = 0x38000
+    if (len(original) != SIZE or len(firmware) != product + 24 or
+            firmware[:2] != b'\x70\x50' or firmware[product:product+2] != b'\x70\x52' or
+            struct.unpack_from('<II', firmware, product+4) != banks or
+            original[:banks[0]] != firmware[:banks[0]] or
+            original[product:product+24] != firmware[product:]):
+        raise ValueError('Unexpected installed boot layout; no writes issued')
+    wanted = bytearray(original)
+    for at, end, bank_id in zip(banks, (banks[1], 0x2E000), (1, 0)):
+        if firmware[at:at+4] != bytes((0x70, 0x51, 0xAA, bank_id)):
+            raise ValueError('Unexpected new bank header; no writes issued')
+        length, crc = struct.unpack_from('<II', firmware, at+4)
+        stop = at + 64 + length
+        if not 192 <= length or stop > end or zlib.crc32(firmware[at+64:stop]) != crc:
+            raise ValueError('Invalid new bank image; no writes issued')
+        wanted[at:stop] = firmware[at:stop]
+    # Update the lower-priority bank first, committing each bank's header last.
+    order = [off for at, end in ((banks[1], 0x2E000), (banks[0], banks[1]))
+             for off in range(end-0x1000, at-1, -0x1000)]
+    return bytes(wanted), order
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('gcc', type=Path)
-    p.add_argument('--image', type=Path)
+    source_image = p.add_mutually_exclusive_group()
+    source_image.add_argument('--image', type=Path, help='full 0x74000-byte image')
+    source_image.add_argument('--firmware', type=Path, help='firmware partition; update only the two application banks on an initialized board')
     p.add_argument('--allow-blank', action='store_true', help='allow provision of a chip independently read as entirely erased')
     p.add_argument('--backup', type=Path, required=True)
     p.add_argument('--jlink', default=r'C:\Program Files (x86)\SEGGER\JLink_V632i\JLink.exe')
@@ -80,6 +108,22 @@ def main():
         print(f'Backup {len(original)} bytes, SHA256 {hashlib.sha256(original).hexdigest()}', flush=True)
         for at in (0, 0x2000, 0x14000, 0x38000, 0x40000, 0x6a000, 0x74000):
             print(f'Flash at {at:05X}={original[at:at+16].hex()}', flush=True)
+        if args.firmware:
+            expected, sectors = update_banks(original, args.firmware.read_bytes())
+            for at in sectors:
+                wanted = expected[at:at+0x1000]
+                if wanted == original[at:at+0x1000]:
+                    continue
+                transfer(at, len(wanted), wanted)
+                if read(at, len(wanted)) != wanted:
+                    raise RuntimeError(f'Immediate readback mismatch at 0x{at:X}; stop')
+                print(f'Verified application sector 0x{at:05X}', flush=True)
+            actual = b''.join(read(at, BLOCK) for at in range(0, SIZE, BLOCK))
+            if actual != expected:
+                raise RuntimeError('Final byte comparison failed')
+            print('Final comparison: both application banks updated; all other bytes unchanged', flush=True)
+            run(['h', f'w2 0x50000012 0x{ctrl & ~3:X}', 'sleep 1000'])
+            return
         if image is None:
             return
         blank = original == b'\xff' * SIZE

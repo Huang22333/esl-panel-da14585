@@ -27,6 +27,14 @@ py -3 -B fwB/peripheral/swd_flash_host.py $gcc --jlink $jlink --backup before-fl
 
 只有确认为全空的新芯片才加 `--allow-blank`。脚本检查 JEDEC、写入后逐块回读并最终比较整片内容，不支持用 `--image` 写入分区镜像。本版一体镜像已在同款板通过 SWD 写入、读回及复位启动日志验证。
 
+### 已装双图启动版：只更新应用槽（推荐）
+
+同样先构建 SRAM 助手，然后执行以下命令；`--backup` 必须是不重名路径。程序检查已有引导和 Product Header，与本版不一致时拒绝写入；只擦写有变化的应用扇区，并对整片做最终比较。旧图、配置以及引导不变。不可对全空板使用 `--firmware`。
+
+```powershell
+py -3 -B fwB/peripheral/swd_flash_host.py $gcc --jlink $jlink --backup before-flash-hotfix.bin --firmware release/esl-panel-dual-boot-20261129/firmware-0x00000.img
+```
+
 ## SST 或其他 SPI 编程工具
 
 仅在工具已确认能访问完整 512 KiB 时使用。SST 选 **DA14585 → SPI Flash Programmer → Do not modify**（不是 Bootable），按表擦写并 Verify。实测当前 SST 无法访问 `0x40000`，遇到同样问题请改用 SWD，不要重试到低地址。只刷固件分区时，也可以用 [BLE 接口](../../docs/ble-ap/接口参考.md)授权上传[原始 RGB565](offline.rgb565)；独立介绍图不能经当前 BLE 写入。
