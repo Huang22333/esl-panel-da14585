@@ -55,8 +55,11 @@ static bool asset_writable(uint32_t addr, unsigned len)
 #ifdef ESL_RGB_OFFLINE
     const uint32_t rgb_end = PANEL_RGB_SLOT + PANEL_RGB_SECTORS * PANEL_FLASH_SECTOR;
     if (addr >= PANEL_RGB_SLOT && addr < rgb_end && len <= rgb_end - addr) return true;
+    const uint32_t start = PANEL_IMAGE_SLOT_B;
+#else
+    const uint32_t start = PANEL_ASSET_START;
 #endif
-    return addr >= PANEL_ASSET_START && addr < PANEL_ASSET_END && len <= PANEL_ASSET_END - addr;
+    return addr >= start && addr < PANEL_ASSET_END && len <= PANEL_ASSET_END - addr;
 }
 
 static bool flash_program(uint32_t addr, const uint8_t *p, unsigned len)
@@ -113,6 +116,44 @@ static bool flash_erase_asset_sector(uint32_t addr)
 static void asset_put32(uint8_t *p, uint32_t v)
 {
     for (unsigned i = 0; i < 4; ++i, v >>= 8) p[i] = v;
+}
+
+static bool asset_commit_header(uint32_t base, unsigned kind, unsigned length,
+                                uint32_t generation, uint32_t crc)
+{
+    uint8_t h[20] = {0};
+    asset_put32(h, PANEL_RECORD_MAGIC);
+    h[4] = kind;
+    h[6] = length;
+    h[7] = length >> 8;
+    asset_put32(h + 8, generation);
+    asset_put32(h + 12, crc);
+    asset_put32(h + 16, asset_crc_update(0xffffffffU, h, 16) ^ 0xffffffffU);
+    return flash_program(base, h, sizeof(h));
+}
+
+static bool asset_set_name(const uint8_t *p, unsigned n)
+{
+    if (upload.base || !asset_name_valid(p, n)) return false;
+#ifdef ESL_RGB_OFFLINE
+    if (rgb_upload.active) return false;
+#endif
+    uint8_t next[PANEL_SETTINGS_LEN] = {0};
+    memcpy(next, settings, PANEL_CONFIG_LEN);
+    next[PANEL_CONFIG_LEN] = n;
+    memcpy(next + PANEL_CONFIG_LEN + 1U, p, n);
+    uint32_t *g = asset_generations[PANEL_ASSET_CONFIG - 1U];
+    const unsigned slot = g[0] && g[0] >= g[1];
+    const uint32_t generation = g[!slot];
+    const uint32_t base = slot ? PANEL_CFG_SLOT_B : PANEL_CFG_SLOT_A;
+    if (generation == UINT32_MAX) return false;
+    g[slot] = 0;
+    if (!flash_erase_asset_sector(base) || !flash_program(base + PANEL_RECORD_HEADER, next, sizeof(next)) ||
+        !asset_commit_header(base, PANEL_ASSET_CONFIG, sizeof(next), generation + 1U,
+                             asset_crc_update(0xffffffffU, next, sizeof(next)) ^ 0xffffffffU)) return false;
+    g[slot] = generation + 1U;
+    memcpy(settings, next, sizeof(settings));
+    return true;
 }
 
 #ifdef ESL_RGB_OFFLINE
@@ -181,12 +222,22 @@ static bool asset_control(const uint8_t *p, unsigned n)
 {
     if (!asset_flash || n == 0) return false;
 #ifdef ESL_RGB_OFFLINE
-    if (p[0] >= 0x10 && p[0] <= 0x13) return asset_rgb_control(p, n);
-    if (p[0] == 1 && (n != 8 || p[1] != PANEL_ASSET_CONFIG)) return false;
+    if (p[0] >= 0x10 && p[0] <= 0x13) return !upload.base && asset_rgb_control(p, n);
+    if (rgb_upload.active) return false;
 #endif
-    if (p[0] == 1 && n == 8 && (p[1] == PANEL_ASSET_IMAGE || p[1] == PANEL_ASSET_CONFIG))
+    if (p[0] == 6) return asset_set_name(p + 1, n - 1U);
+    if (p[0] == 1 && n == 8)
     {
         unsigned kind = p[1];
+#ifdef ESL_RGB_OFFLINE
+#ifndef ESL_SPLASH_FIXTURE
+        if (kind == 3U) kind = PANEL_ASSET_IMAGE; /* ELI1 on Flash stays type 1. */
+        else
+#endif
+        if (kind != PANEL_ASSET_CONFIG) return false;
+#else
+        if (kind != PANEL_ASSET_IMAGE && kind != PANEL_ASSET_CONFIG) return false;
+#endif
         uint16_t len = kind == PANEL_ASSET_IMAGE ? PANEL_IMAGE_LEN : PANEL_CONFIG_LEN;
         if (asset_u16(p + 2) != len) return false;
         uint32_t a = kind == PANEL_ASSET_IMAGE ? PANEL_IMAGE_SLOT_A : PANEL_CFG_SLOT_A;
@@ -195,6 +246,9 @@ static bool asset_control(const uint8_t *p, unsigned n)
         uint32_t gen = ga >= gb ? ga : gb;
         if (gen == UINT32_MAX) return false;
         upload.slot = ga && ga >= gb;
+#ifdef ESL_RGB_OFFLINE
+        if (kind == PANEL_ASSET_IMAGE) upload.slot = 1;
+#endif
         upload.base = upload.slot ? b : a;
         upload.generation = gen + 1;
         upload.kind = kind;
@@ -207,10 +261,13 @@ static bool asset_control(const uint8_t *p, unsigned n)
     }
     if (!upload.base) return false;
     unsigned sectors = upload.kind == PANEL_ASSET_IMAGE ? PANEL_IMAGE_SLOT_SIZE / PANEL_FLASH_SECTOR : 1U;
-    if (p[0] == 2 && n == 2 && upload.at == 0 && p[1] < sectors)
+    if (p[0] == 2 && n == 2 && upload.at == 0 && p[1] < sectors && (!p[1] || (upload.erased & 1U)))
     {
         uint32_t address = upload.base + (uint32_t)p[1] * PANEL_FLASH_SECTOR;
         asset_generations[upload.kind - 1][upload.slot] = 0;
+#ifdef ESL_RGB_OFFLINE
+        if (upload.kind == PANEL_ASSET_IMAGE) splash_payload = factory_splash;
+#endif
         if (!flash_blank(address, PANEL_FLASH_SECTOR) && !flash_erase_asset_sector(address))
             return false;
         upload.erased |= (uint16_t)(1U << p[1]);
@@ -235,8 +292,9 @@ static bool asset_control(const uint8_t *p, unsigned n)
     }
     if (p[0] == 4 && n == 1 && upload.at == upload.length)
     {
-        uint8_t header[20] = {0};
         const uint32_t payload = upload.base + PANEL_RECORD_HEADER;
+        unsigned length = upload.length;
+        uint32_t crc = upload.crc;
         if ((upload.running_crc ^ 0xffffffffU) != upload.crc) return false;
         if (upload.kind == PANEL_ASSET_IMAGE)
         {
@@ -246,17 +304,28 @@ static bool asset_control(const uint8_t *p, unsigned n)
                 asset_u16(image + 6) != 240U ||
                 (upload.image_crc ^ 0xffffffffU) != asset_u32(image + 8)) return false;
         }
-        else if (!asset_payload_valid(payload, upload.kind, upload.length)) return false;
-        asset_put32(header, PANEL_RECORD_MAGIC);
-        header[4] = upload.kind;
-        header[6] = upload.length;
-        header[7] = upload.length >> 8;
-        asset_put32(header + 8, upload.generation);
-        asset_put32(header + 12, upload.crc);
-        asset_put32(header + 16, asset_crc_update(0xffffffffU, header, 16) ^ 0xffffffffU);
-        bool ok = flash_program(upload.base, header, sizeof(header));
+        else
+        {
+            if (!asset_payload_valid(payload, upload.kind, length) ||
+                !flash_program(payload + length, settings + length, PANEL_SETTINGS_LEN - length)) return false;
+            crc = asset_crc_update(upload.running_crc, settings + length, PANEL_SETTINGS_LEN - length) ^ 0xffffffffU;
+            length = PANEL_SETTINGS_LEN;
+        }
+        bool ok = asset_commit_header(upload.base, upload.kind, length, upload.generation, crc);
         if (ok)
+        {
             asset_generations[upload.kind - 1][upload.slot] = upload.generation;
+            if (upload.kind == PANEL_ASSET_CONFIG)
+            {
+                flash_read(payload, settings, PANEL_CONFIG_LEN);
+                boot_ms = asset_u16(settings);
+            }
+#ifdef ESL_RGB_OFFLINE
+            else splash_payload = payload;
+#else
+            else image_payload = payload;
+#endif
+        }
         upload.base = 0;
         return ok;
     }

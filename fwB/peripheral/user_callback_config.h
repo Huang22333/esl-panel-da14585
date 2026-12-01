@@ -8,6 +8,7 @@
 void panel_init(void);
 void panel_register(void);
 void panel_adv_complete(uint8_t status);
+void panel_device_name(struct app_device_name *name);
 void panel_identity(struct bd_addr *addr);
 void panel_connected(uint8_t conidx, const struct gapc_connection_req_ind *param);
 void panel_disconnected(const struct gapc_disconnect_ind *param);
@@ -24,7 +25,7 @@ static const struct app_callbacks user_app_callbacks = {
     .app_on_generate_static_random_addr = panel_identity,
     .app_on_connection = panel_connected,
     .app_on_disconnect = panel_disconnected,
-    .app_on_get_dev_name = default_app_on_get_dev_name,
+    .app_on_get_dev_name = panel_device_name,
     .app_on_get_dev_appearance = default_app_on_get_dev_appearance,
 };
 static const struct arch_main_loop_callbacks user_app_main_loop_callbacks = {

@@ -24,6 +24,8 @@
 /* Factory asset appended in unused bank B padding, inside the SST image. */
 #define PANEL_FACTORY_IMAGE_SLOT 0x2E000U
 #define PANEL_CONFIG_LEN 22U /* duration LE16, 20 bytes fixed printable label */
+#define PANEL_NAME_MAX 19U /* name command fits default ATT MTU (23) */
+#define PANEL_SETTINGS_LEN (PANEL_CONFIG_LEN + 1U + PANEL_NAME_MAX)
 #define PANEL_BOOT_MS_DEFAULT 1500U
 #define PANEL_BOOT_MS_MAX 10000U
 #define PANEL_IMAGE_MAGIC 0x31494c45U /* ELI1 */

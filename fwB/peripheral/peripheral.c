@@ -17,6 +17,7 @@
 #include "board.h"
 #include "console.h"
 #include "gattc_task.h"
+#include "gattc.h"
 #include "gattm_task.h"
 #include "rwble_hl_error.h"
 #include "tile_rx.h"
@@ -36,7 +37,6 @@ static bool provision_unlocked;
 #ifdef ESL_DISPLAY_CODE
 #ifdef ESL_RGB_OFFLINE
 static uint16_t display_code;
-static bool code_pending;
 #else
 static uint32_t display_code[2];
 #endif
@@ -49,10 +49,36 @@ static uint32_t rgb_payload, splash_payload;
 #else
 static uint32_t image_payload;
 #endif
-static uint16_t boot_ms = 1500;
-#ifndef ESL_RGB_OFFLINE
-static char boot_label[21] = "ESL DISPLAY";
+#include "asset_layout.h"
+static uint16_t boot_ms = PANEL_BOOT_MS_DEFAULT;
+static uint8_t settings[PANEL_SETTINGS_LEN] = {
+    PANEL_BOOT_MS_DEFAULT & 0xffU, PANEL_BOOT_MS_DEFAULT >> 8,
+    'E','S','L',' ','D','I','S','P','L','A','Y',' ',' ',' ',' ',' ',' ',' ',' ',' ',
+    [PANEL_CONFIG_LEN] = USER_DEVICE_NAME_LEN
+};
+#define NAME_LENGTH (settings[PANEL_CONFIG_LEN])
+#define PANEL_NAME (settings + PANEL_CONFIG_LEN + 1U)
+#ifdef ESL_RGB_OFFLINE
+static uint32_t factory_splash;
 #endif
+
+void panel_device_name(struct app_device_name *name)
+{
+    name->length = NAME_LENGTH;
+    memcpy(name->name, PANEL_NAME, NAME_LENGTH);
+}
+
+static void panel_start_advertising(void)
+{
+    struct gapm_start_advertise_cmd *cmd = app_easy_gap_undirected_advertise_get_active();
+    /* Keep the service UUID in ADV; put the complete name in scan response. */
+    cmd->info.host.adv_data_len = USER_ADVERTISE_DATA_LEN;
+    cmd->info.host.scan_rsp_data_len = NAME_LENGTH + 2U;
+    cmd->info.host.scan_rsp_data[0] = NAME_LENGTH + 1U;
+    cmd->info.host.scan_rsp_data[1] = 0x09; /* Complete Local Name */
+    memcpy(cmd->info.host.scan_rsp_data + 2, PANEL_NAME, NAME_LENGTH);
+    app_easy_gap_undirected_advertise_start();
+}
 
 static uint8_t status_value[12] = { 1 }; /* version, result, ID[6], transfer LE16, tile LE16 */
 static void mark_result(uint8_t result, uint16_t transfer, uint16_t index)
@@ -63,6 +89,37 @@ static void mark_result(uint8_t result, uint16_t transfer, uint16_t index)
     status_value[10] = index;
     status_value[11] = index >> 8;
 }
+/* Bump on firmware releases, even when the wire protocol stays unchanged. */
+#ifndef ESL_FW_BUILD
+#define ESL_FW_BUILD 1U
+#endif
+
+#define PANEL_FEAT_ASSET_READ (1U << 2)
+#define PANEL_FEAT_RENAME     (1U << 3)
+#define PANEL_FEAT_BOOT_MS    (1U << 4)
+#if defined(ESL_ASSET_CONTROL) && defined(ESL_RGB_OFFLINE)
+#define PANEL_FEAT_RGB565     (1U << 0)
+#ifndef ESL_SPLASH_FIXTURE
+#define PANEL_FEAT_SPLASH     (1U << 1)
+#endif
+#endif
+#ifndef PANEL_FEAT_RGB565
+#define PANEL_FEAT_RGB565 0U
+#endif
+#ifndef PANEL_FEAT_SPLASH
+#define PANEL_FEAT_SPLASH 0U
+#endif
+#ifdef ESL_ASSET_CONTROL
+#define PANEL_FEATURES (PANEL_FEAT_RGB565 | PANEL_FEAT_SPLASH | PANEL_FEAT_ASSET_READ | PANEL_FEAT_RENAME | PANEL_FEAT_BOOT_MS)
+#else
+#define PANEL_FEATURES 0U
+#endif
+
+static const uint8_t version_value[8] = {
+    1, 1, PANEL_FEATURES & 0xffU, PANEL_FEATURES >> 8,
+    ESL_FW_BUILD & 0xffU, (ESL_FW_BUILD >> 8) & 0xffU,
+    (ESL_FW_BUILD >> 16) & 0xffU, (ESL_FW_BUILD >> 24) & 0xffU,
+};
 static const uint8_t panel_uuid[] = PANEL_UUID(1);
 static const struct gattm_att_desc attributes[] = {
     { .uuid = BASE_UUID(3), .perm = PERM(RD, ENABLE) },
@@ -91,7 +148,17 @@ static const struct gattm_att_desc attributes[] = {
                                     PERM(WRITE_REQ, ENABLE) | PERM(WRITE_COMMAND, ENABLE),
       .max_len = PERM(RI, ENABLE) | TILE_LIMIT },
 #endif
+#ifdef ESL_ASSET_CONTROL
+    { .uuid = BASE_UUID(3), .perm = PERM(RD, ENABLE) },
+    { .uuid = PANEL_UUID(7), .perm = PERM_VAL(UUID_LEN, PERM_UUID_128) | PERM(RD, ENABLE),
+      .max_len = PERM(RI, ENABLE) | TILE_LIMIT },
+#endif
+    /* Append only: existing characteristics retain their handle offsets. */
+    { .uuid = BASE_UUID(3), .perm = PERM(RD, ENABLE) },
+    { .uuid = PANEL_UUID(8), .perm = PERM_VAL(UUID_LEN, PERM_UUID_128) | PERM(RD, ENABLE),
+      .max_len = PERM(RI, ENABLE) | sizeof(version_value) },
 };
+#define VERSION_HANDLE (svc + sizeof(attributes) / sizeof(attributes[0]))
 
 #ifdef ESL_PANEL_CONTROLS
 #include "panel_lights.h"
@@ -223,6 +290,7 @@ static void flash_read(uint32_t addr, uint8_t *out, unsigned len)
 #endif
 #ifdef ESL_ASSET_CONTROL
 #include "asset_write.h"
+#include "asset_gatt.h"
 #endif
 
 #ifdef ESL_SWD_FLASH
@@ -286,6 +354,7 @@ static void flash_probe(void)
 void panel_init(void)
 {
     con_str("\r\nESL DA14585 Peripheral\r\n");
+    memcpy(PANEL_NAME, USER_DEVICE_NAME, USER_DEVICE_NAME_LEN);
     flash_probe();
 #ifdef ESL_SWD_FLASH
     swd_flash_loop();
@@ -295,24 +364,19 @@ void panel_init(void)
         uint32_t cfg_addr = asset_select(PANEL_CFG_SLOT_A, PANEL_CFG_SLOT_B, PANEL_ASSET_CONFIG, PANEL_CONFIG_LEN);
         if (cfg_addr)
         {
-            uint8_t cfg[PANEL_CONFIG_LEN];
-            flash_read(cfg_addr, cfg, sizeof(cfg));
-            boot_ms = asset_u16(cfg);
-#ifndef ESL_RGB_OFFLINE
-            memcpy(boot_label, cfg + 2, sizeof(boot_label) - 1);
-#endif
+            uint8_t len[2];
+            flash_read(cfg_addr - PANEL_RECORD_HEADER + 6U, len, sizeof(len));
+            flash_read(cfg_addr, settings, asset_u16(len));
+            boot_ms = asset_u16(settings);
         }
 #ifdef ESL_RGB_OFFLINE
-        if (boot_ms)
-        {
-            if (asset_check(PANEL_IMAGE_SLOT_B, PANEL_ASSET_IMAGE, PANEL_IMAGE_LEN))
-                splash_payload = PANEL_IMAGE_SLOT_B + PANEL_RECORD_HEADER;
-            else if (asset_check(PANEL_FACTORY_IMAGE_SLOT, PANEL_ASSET_IMAGE, PANEL_IMAGE_LEN))
-                splash_payload = PANEL_FACTORY_IMAGE_SLOT + PANEL_RECORD_HEADER;
-        }
+        if (asset_check(PANEL_FACTORY_IMAGE_SLOT, PANEL_ASSET_IMAGE, PANEL_IMAGE_LEN))
+            factory_splash = PANEL_FACTORY_IMAGE_SLOT + PANEL_RECORD_HEADER;
+        asset_generations[0][1] = asset_check(PANEL_IMAGE_SLOT_B, PANEL_ASSET_IMAGE, PANEL_IMAGE_LEN);
+        splash_payload = asset_generations[0][1] ? PANEL_IMAGE_SLOT_B + PANEL_RECORD_HEADER : factory_splash;
         con_kv_hex("[panel] 16-color boot asset", splash_payload);
         /* When a splash exists, defer backdrop validation until it is visible. */
-        if (!splash_payload)
+        if (!splash_payload || !boot_ms)
         {
             rgb_payload = asset_rgb_select();
             con_kv_hex("[panel] RGB565 offline asset", rgb_payload);
@@ -364,7 +428,7 @@ static void panel_show_default(void)
 {
     panel_draw_default();
     if (svc)
-        app_easy_gap_undirected_advertise_start();
+        panel_start_advertising();
 }
 
 /* Before advertising there may be no other IRQ to wake the SDK main loop.
@@ -410,38 +474,34 @@ static void panel_expire_code(void)
 {
     code_timer = EASY_TIMER_INVALID_TIMER;
 #ifdef ESL_RGB_OFFLINE
-    code_pending = false;
     display_code = 0;
 #else
     memset(display_code, 0, sizeof(display_code));
 #endif
+    if (code_shown)
+    {
+        code_shown = false;
+        panel_draw_default();
+    }
 }
 
 static void panel_forget_code(void)
 {
-#ifdef ESL_RGB_OFFLINE
-    code_pending = false;
-    display_code = 0;
-#else
     if (code_timer != EASY_TIMER_INVALID_TIMER)
         app_easy_timer_cancel(code_timer);
     panel_expire_code();
-#endif
 }
 
 static bool panel_request_code(void)
 {
-    if (!asset_flash || code_shown) return false;
-#ifdef ESL_RGB_OFFLINE
-    if (code_timer != EASY_TIMER_INVALID_TIMER) return false;
-#endif
+    if (!asset_flash) return false;
+    if (code_shown) return true; /* do not extend the existing challenge */
     code_timer = app_easy_timer(MS_TO_TIMERUNITS(90000U), panel_expire_code);
     if (code_timer == EASY_TIMER_INVALID_TIMER) return false;
 #ifdef ESL_RGB_OFFLINE
     uint32_t value;
     do { value = csprng_get_next_uint32(); } while (value >= 4294960000UL);
     display_code = value % 10000U;
-    code_pending = true;
 #else
     display_code[0] = csprng_get_next_uint32();
     display_code[1] = csprng_get_next_uint32();
@@ -481,20 +541,16 @@ void panel_disconnected(const struct gapc_disconnect_ind *param)
     tile_rx_reset(&rx);
 #ifdef ESL_ASSET_CONTROL
     provision_unlocked = false;
-    memset(&upload, 0, sizeof(upload));
+    asset_readback.op = 0;
+    upload.base = 0;
 #ifdef ESL_RGB_OFFLINE
     rgb_upload.active = false;
 #endif
 #endif
 #ifdef ESL_DISPLAY_CODE
     panel_forget_code();
-    if (code_shown)
-    {
-        code_shown = false;
-        panel_draw_default();
-    }
 #endif
-    app_easy_gap_undirected_advertise_start();
+    panel_start_advertising();
 #ifdef ESL_PANEL_PERF
     if (panel_perf.fragments) panel_perf_dump();
 #endif
@@ -520,7 +576,7 @@ void panel_message(ke_msg_id_t id, const void *param, ke_task_id_t dest, ke_task
             svc = r->start_hdl;
             con_kv("[panel] service handle", svc);
 #ifdef ESL_RGB_OFFLINE
-            if (splash_payload)
+            if (boot_ms && splash_payload)
             {
                 con_str("[boot] drawing 16-color splash\r\n");
                 asset_draw_slabbed(splash_payload, true);
@@ -534,7 +590,9 @@ void panel_message(ke_msg_id_t id, const void *param, ke_task_id_t dest, ke_task
 #else
             if (boot_ms)
             {
-                boot_draw_page(&status_value[2], boot_label);
+                char title[PANEL_CONFIG_LEN - 1U] = {0};
+                memcpy(title, settings + 2, PANEL_CONFIG_LEN - 2U);
+                boot_draw_page(&status_value[2], title);
                 if (panel_start_boot_hold()) return;
             }
 #endif
@@ -544,8 +602,16 @@ void panel_message(ke_msg_id_t id, const void *param, ke_task_id_t dest, ke_task
     else if (svc && KE_TYPE_GET(src) == TASK_GATTC && id == GATTC_READ_REQ_IND)
     {
         const struct gattc_read_req_ind *q = param;
+#ifdef ESL_ASSET_CONTROL
+        if (q->handle == ASSET_READ_HANDLE)
+        {
+            asset_read_reply(src, dest, q->handle);
+            return;
+        }
+#endif
         uint16_t len = q->handle == svc + 4U ? sizeof(status_value) :
                        q->handle == svc + 5U ? 2U :
+                       q->handle == VERSION_HANDLE ? sizeof(version_value) :
 #ifdef ESL_RECT_DEMO
                        q->handle == svc + 11U ? 4U :
 #endif
@@ -557,7 +623,9 @@ void panel_message(ke_msg_id_t id, const void *param, ke_task_id_t dest, ke_task
         r->handle = q->handle;
         r->length = len;
         r->status = len ? ATT_ERR_NO_ERROR : ATT_ERR_READ_NOT_PERMITTED;
-        if (len == sizeof(status_value))
+        if (q->handle == VERSION_HANDLE)
+            memcpy(r->value, version_value, len);
+        else if (q->handle == svc + 4U)
             memcpy(r->value, status_value, len);
 #ifdef ESL_PANEL_CONTROLS
         else if (len == sizeof(light_state))
@@ -604,38 +672,38 @@ void panel_message(ke_msg_id_t id, const void *param, ke_task_id_t dest, ke_task
                 status = panel_request_code() ? ATT_ERR_NO_ERROR : ATT_ERR_APP_ERROR;
             else
 #endif
-#ifdef ESL_RGB_OFFLINE
             if (w->length && w->value[0] == 0)
             {
-                provision_unlocked = code_pending && w->length == 3 &&
-                                     asset_u16(w->value + 1) == display_code;
-                panel_forget_code();
-                memset(&upload, 0, sizeof(upload));
-                rgb_upload.active = false;
-                status = provision_unlocked ? ATT_ERR_NO_ERROR : ATT_ERR_INSUFF_AUTHOR;
-            }
-            else
-#else
-            if (w->length == 9 && w->value[0] == 0)
-            {
 #ifdef ESL_DISPLAY_CODE
-                uint32_t mismatch = (display_code[0] ^ asset_u32(w->value + 1)) |
-                                    (display_code[1] ^ asset_u32(w->value + 5));
-                provision_unlocked = code_timer != EASY_TIMER_INVALID_TIMER && mismatch == 0;
+#ifdef ESL_RGB_OFFLINE
+                provision_unlocked = code_shown && w->length == 3 &&
+                                     asset_u16(w->value + 1) == display_code;
+#else
+                provision_unlocked = code_shown && w->length == 9 &&
+                                     asset_u32(w->value + 1) == display_code[0] &&
+                                     asset_u32(w->value + 5) == display_code[1];
+#endif
                 panel_forget_code();
 #else
                 const uint64_t key = ESL_PROVISION_KEY;
-                const uint64_t supplied = asset_u32(w->value + 1) |
-                    ((uint64_t)asset_u32(w->value + 5) << 32);
-                provision_unlocked = supplied == key;
+                provision_unlocked = w->length == 9 && key == (asset_u32(w->value + 1) |
+                    ((uint64_t)asset_u32(w->value + 5) << 32));
 #endif
-                memset(&upload, 0, sizeof(upload));
+                asset_readback.op = 0;
+                upload.base = 0;
+#ifdef ESL_RGB_OFFLINE
+                rgb_upload.active = false;
+#endif
                 status = provision_unlocked ? ATT_ERR_NO_ERROR : ATT_ERR_INSUFF_AUTHOR;
             }
-            else
-#endif
-            if (provision_unlocked)
-                status = asset_control(w->value, w->length) ? ATT_ERR_NO_ERROR : ATT_ERR_APP_ERROR;
+            else if (provision_unlocked)
+            {
+                asset_readback.op = 0;
+                const bool ok = w->length >= 2 && (w->value[0] == 0x20 || w->value[0] == 0x21)
+                              ? asset_read_select(w->value, w->length)
+                              : asset_control(w->value, w->length);
+                status = ok ? ATT_ERR_NO_ERROR : ATT_ERR_APP_ERROR;
+            }
             else
                 status = ATT_ERR_INSUFF_AUTHOR;
         }

@@ -2,8 +2,8 @@
 
 双图启动版 `2026.11.29`，适用于 HX-ET0240BNID-B-V1.0：DA14585、ST7789、512 KiB FM25Q04 SPI Flash（JEDEC `A1 40 13`）。显示逻辑为 320×240 横屏。板端为 BLE Peripheral / GATT Server，推荐离线 RGB565 底图 + 在线四色脏矩形，避免反复传全屏。LCD GRAM 单页，不支持原子翻页。
 
-- [烧录、备份与验收](release/esl-panel-dual-boot-20261129/README.md)
-- [BLE 接口及组包示例](docs/ble-ap/接口参考.md) · [仪表盘 Demo](docs/ble-ap/mixed-dashboard.md)
+- [v1.1build1 镜像和烧录说明](release/v1.1build1/README.md) · [历史双图版](release/esl-panel-dual-boot-20261129/README.md)
+- [BLE 资产管理与版本探测](docs/ble-ap/asset-management-v1.md) · [BLE 接口及组包示例](docs/ble-ap/接口参考.md) · [仪表盘 Demo](docs/ble-ap/mixed-dashboard.md)
 - [从源码构建、重打包](fwB/README.md) · [第三方版权与分发说明](THIRD_PARTY_NOTICES.md)
 - [全包文件 SHA-256](SHA256SUMS.txt)
 

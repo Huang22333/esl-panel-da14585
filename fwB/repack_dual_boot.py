@@ -46,9 +46,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--app', type=Path, help='normal RGB565 esl.bin; not a diagnostics/helper build')
     p.add_argument('--output', type=Path, help='new complete .img; will not overwrite')
+    p.add_argument('--splash', type=Path, help='replace both startup images with this ELI1 asset')
     a = p.parse_args()
-    if bool(a.app) != bool(a.output):
-        p.error('--app and --output must be supplied together')
+    if bool(a.app) != bool(a.output) or (a.splash and not a.app):
+        p.error('--app and --output must be supplied together, including with --splash')
     image = (ROOT / 'complete-0x00000.img').read_bytes()
     require(sha256(image).hexdigest() == RELEASE_SHA256, 'Unexpected release SHA-256')
     firmware = image[:FIRMWARE_LEN]
@@ -59,7 +60,12 @@ def main():
         print(f'Release verified: {len(image)} bytes, SHA-256 {RELEASE_SHA256}')
         return
     app = a.app.read_bytes()
-    rebuilt = build_image(app, firmware, firmware, splash) + image[FIRMWARE_LEN:]
+    if a.splash:
+        splash = a.splash.read_bytes()
+    rebuilt = bytearray(build_image(app, firmware, firmware, splash) + image[FIRMWARE_LEN:])
+    if a.splash:
+        # Mirror the exact validated factory record into the standalone slot.
+        rebuilt[0x6A000:0x74000] = rebuilt[0x2E000:0x38000]
     validate_assets(rebuilt)
     with a.output.open('xb') as f:
         f.write(rebuilt)

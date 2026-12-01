@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Huang22333
-"""Build a separate RAM-debug tile image with Windows ARM GCC 12.2.1."""
+"""Build the DA14585 application with ARM GCC 12.2.1 (Windows or Linux)."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -12,6 +12,8 @@ import subprocess
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('gcc_bin', type=Path, help='ARM GNU toolchain bin directory')
+    parser.add_argument('--sdk', type=Path, help='override SDK 6.0.24.1464 directory')
+    parser.add_argument('--output-dir', type=Path, help='override application output directory')
     parser.add_argument('--interval-ms', type=int, choices=(15, 30), default=30)
     parser.add_argument('--peripheral', action='store_true')
     parser.add_argument('--flash-survey', action='store_true', help='read-only sweep of upper Flash on boot')
@@ -40,6 +42,8 @@ def main():
     if args.provision_key and not re.fullmatch('[0-9a-fA-F]{16}', args.provision_key):
         parser.error('--provision-key requires exactly 16 hex digits')
     gcc_bin = args.gcc_bin.resolve(strict=True)
+    sdk_override = args.sdk.resolve(strict=True).as_posix() if args.sdk else None
+    output_override = args.output_dir.resolve() if args.output_dir else None
     os.chdir(Path(__file__).resolve().parent)
     out = Path('build-peripheral-rgb-win' if args.rgb_offline else
                'build-peripheral-rect-win' if args.rect_demo else
@@ -51,14 +55,16 @@ def main():
         out = Path(str(out) + '-perf')
     if args.swd_flash:
         out = Path('build-swd-flash-win')
-    out.mkdir(exist_ok=True)
-    sdk = '../sdk6024/DA145xx_SDK/6.0.24.1464'
+    out = output_override or out
+    out.mkdir(parents=True, exist_ok=True)
+    sdk = sdk_override or '../sdk6024/DA145xx_SDK/6.0.24.1464'
+    exe = '.exe' if os.name == 'nt' else ''
     common = sdk + '/sdk/common_project_files'
     make = Path('Makefile').read_text(encoding='utf8')
     central = Path('Makefile.central').read_text(encoding='utf8')
 
     def run(tool, *args, quiet=False):
-        result = subprocess.run([str(gcc_bin / f'arm-none-eabi-{tool}.exe'), *map(str, args)],
+        result = subprocess.run([str(gcc_bin / f'arm-none-eabi-{tool}{exe}'), *map(str, args)],
                                 capture_output=quiet)
         if result.returncode and quiet:
             print(result.stderr.decode(errors='replace'), flush=True)
@@ -68,6 +74,7 @@ def main():
         return [s.replace('$(SDK)', sdk) for s in re.findall(
             rf'^{var}\s*\+?=\s*(\$\(SDK\)/\S+\.{ext})', text, re.M)]
 
+    sources = paths(make, 'SDK_SRC', 'c')
     # BLE SDK 源清单在 Makefile.ble（Central 与 Peripheral 共用），
     # 回退到 Makefile.central 以兼容重构前的旧布局。
     ble = Path('Makefile.ble')

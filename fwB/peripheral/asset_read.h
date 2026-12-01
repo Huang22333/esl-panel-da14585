@@ -65,6 +65,14 @@ static bool asset_crc_matches(uint32_t addr, unsigned len, uint32_t expected)
     return (crc ^ 0xffffffffU) == expected;
 }
 
+static bool asset_name_valid(const uint8_t *p, unsigned n)
+{
+    if (!n || n > PANEL_NAME_MAX || p[0] == ' ' || p[n - 1] == ' ') return false;
+    for (unsigned i = 0; i < n; ++i)
+        if (p[i] < ' ' || p[i] > '~') return false;
+    return true;
+}
+
 static bool asset_payload_valid(uint32_t payload, unsigned kind, unsigned length)
 {
     if (kind == PANEL_ASSET_IMAGE)
@@ -78,13 +86,14 @@ static bool asset_payload_valid(uint32_t payload, unsigned kind, unsigned length
     }
     else
     {
-        uint8_t cfg[PANEL_CONFIG_LEN];
-        flash_read(payload, cfg, sizeof(cfg));
-        if (asset_u16(cfg) > PANEL_BOOT_MS_MAX)
-            return 0;
-        for (unsigned i = 2; i < sizeof(cfg); ++i)
-            if (cfg[i] < ' ' || cfg[i] > '~')
-                return 0;
+        uint8_t cfg[PANEL_SETTINGS_LEN];
+        if (length != PANEL_CONFIG_LEN && length != PANEL_SETTINGS_LEN) return false;
+        flash_read(payload, cfg, length);
+        if (asset_u16(cfg) > PANEL_BOOT_MS_MAX) return false;
+        for (unsigned i = 2; i < PANEL_CONFIG_LEN; ++i)
+            if (cfg[i] < ' ' || cfg[i] > '~') return false;
+        if (length == PANEL_SETTINGS_LEN &&
+            !asset_name_valid(cfg + PANEL_CONFIG_LEN + 1U, cfg[PANEL_CONFIG_LEN])) return false;
     }
     return true;
 }
@@ -93,8 +102,10 @@ static uint32_t asset_check(uint32_t base, unsigned kind, unsigned length)
 {
     uint8_t header[20];
     flash_read(base, header, sizeof(header));
+    const unsigned stored_len = asset_u16(header + 6);
     if (asset_u32(header) != PANEL_RECORD_MAGIC || asset_u16(header + 4) != kind ||
-        asset_u16(header + 6) != length || !asset_u32(header + 8) ||
+        (stored_len != length && !(kind == PANEL_ASSET_CONFIG && stored_len == PANEL_SETTINGS_LEN)) ||
+        !asset_u32(header + 8) ||
         (asset_crc_update(0xffffffffU, header, 16) ^ 0xffffffffU) != asset_u32(header + 16))
         return 0;
     const uint32_t payload = base + PANEL_RECORD_HEADER;
@@ -122,8 +133,8 @@ static uint32_t asset_check(uint32_t base, unsigned kind, unsigned length)
                (inner ^ 0xffffffffU) == expected_inner ? asset_u32(header + 8) : 0;
     }
 #endif
-    if (!asset_crc_matches(payload, length, asset_u32(header + 12)) ||
-        !asset_payload_valid(payload, kind, length))
+    if (!asset_crc_matches(payload, stored_len, asset_u32(header + 12)) ||
+        !asset_payload_valid(payload, kind, stored_len))
         return 0;
     return asset_u32(header + 8);
 }
